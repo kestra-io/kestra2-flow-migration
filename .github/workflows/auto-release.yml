@@ -18,8 +18,8 @@ jobs:
     steps:
       - uses: kestra-io/actions/composite/checkout-and-auth@main
         with:
-          gh-app-id: ${{ secrets.GH_BOT_APP_ID }}
-          gh-app-private-key: ${{ secrets.GH_BOT_PRIVATE_KEY }}
+          gh-app-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          gh-app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           fetch-depth: 0
 
       - name: Configure git
@@ -40,8 +40,8 @@ jobs:
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
         id: app-token
         with:
-          client-id: ${{ secrets.GH_BOT_APP_ID }}
-          private-key: ${{ secrets.GH_BOT_PRIVATE_KEY }}
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Run semantic-release
         env:
