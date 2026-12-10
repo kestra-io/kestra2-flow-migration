@@ -20,6 +20,7 @@ jobs:
         with:
           gh-app-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
           gh-app-private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: read
           fetch-depth: 0
 
       - name: Configure git
@@ -42,6 +43,7 @@ jobs:
         with:
           client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
 
       - name: Run semantic-release
         env:
