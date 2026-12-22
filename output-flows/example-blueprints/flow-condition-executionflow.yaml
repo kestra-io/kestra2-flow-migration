@@ -12,8 +12,8 @@ triggers:
     dependsOn:
       - flowId: system_flow
         namespace: system.prod
-        states:
-          - RUNNING
+    states:
+      - RUNNING
 
 # extend:
 #   shortDescription: "This flow trigger executes the flow based on the ExecutionFlow condition."

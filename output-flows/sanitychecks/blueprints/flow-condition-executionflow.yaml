@@ -10,5 +10,5 @@ triggers:
     dependsOn:
       - flowId: system_flow
         namespace: system.prod
-        states:
-          - RUNNING
+    states:
+      - RUNNING

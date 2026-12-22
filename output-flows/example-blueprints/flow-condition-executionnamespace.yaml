@@ -13,8 +13,8 @@ triggers:
     type: io.kestra.plugin.core.trigger.Flow
     dependsOn:
       - when: "{{ trigger.namespace startsWith 'company.engineering' }}"
-        states:
-          - FAILED
+    states:
+      - FAILED
 
 # extend:
 #   shortDescription: "This flow trigger executes the flow based on the ExecutionNamespace condition."

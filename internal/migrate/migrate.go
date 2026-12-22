@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -2338,8 +2339,8 @@ func flowConditionToWhenFragment(c *yaml.Node) (string, bool) {
 }
 
 // rewriteFlowTriggerToDependsOn attempts to collapse a v1 Flow trigger's
-// `conditions` list, `preconditions` block, and any top-level `states:`
-// filter into a v2 `dependsOn:` list (plus optional top-level `window:`).
+// `conditions` list and `preconditions` block into a v2 `dependsOn:` list
+// (plus optional top-level `window:`).
 // It succeeds only when every piece maps cleanly onto entry fields with no
 // ambiguity; otherwise it mutates nothing and returns false so the caller
 // can fall back to a warning.
@@ -2372,6 +2373,10 @@ func flowConditionToWhenFragment(c *yaml.Node) (string, bool) {
 // `states:`-only entry — v1's "fire on any upstream execution with these
 // states" maps directly to v2 `dependsOn: [{states: [...]}]`.
 //
+// A top-level `states:` stays on the trigger. Both versions check it before any
+// condition or dependsOn entry, and v2 defaults it to the terminal states plus
+// PAUSED, so moving `RUNNING` into an entry would leave a trigger that never fires.
+//
 // We refuse (return false) when: there's nothing to rewrite; a wrapper we
 // don't handle (Or / Not with a non-when inner / MultipleCondition) or an
 // unsupported condition type is present; an existing `dependsOn:` is on the
@@ -2401,16 +2406,9 @@ func rewriteFlowTriggerToDependsOn(t *yaml.Node) bool {
 		return false
 	}
 
-	// Combined `states` source: at most one of top-level `states:` and
-	// ExecutionStatus.in. Both present with different values → ambiguous.
-	var sharedStates *yaml.Node
-	switch {
-	case topStates != nil && cc.statesNode != nil:
+	// Top-level `states:` next to an ExecutionStatus is left for a manual migration.
+	if topStates != nil && cc.statesNode != nil {
 		return false
-	case cc.statesNode != nil:
-		sharedStates = cc.statesNode
-	case topStates != nil:
-		sharedStates = topStates
 	}
 
 	// Build the `dependsOn` entries and optional `window` node.
@@ -2425,37 +2423,45 @@ func rewriteFlowTriggerToDependsOn(t *yaml.Node) bool {
 		}
 		switch {
 		case pre.flows != nil:
-			entries, ok = buildDependsOnFromFlows(pre.flows, sharedStates, cc.sharedWhenParts)
+			entries, ok = buildDependsOnFromFlows(pre.flows, topStates, cc.sharedWhenParts)
 			if !ok {
 				return false
 			}
 		case len(pre.whereEntries) > 0:
-			entries = buildDependsOnFromWhere(pre.whereEntries, sharedStates, cc.sharedWhenParts)
+			entries = buildDependsOnFromWhere(pre.whereEntries, cc.sharedWhenParts)
 		default:
 			return false
 		}
 		windowNode = pre.windowNode
 	case len(cc.mcFlowSources) > 0:
-		entries = buildDependsOnFromSources(cc.mcFlowSources, sharedStates, cc.sharedWhenParts)
+		entries = buildDependsOnFromSources(cc.mcFlowSources, cc.statesNode, cc.sharedWhenParts)
 		windowNode = cc.mcWindowNode
 	default:
-		entries = []*yaml.Node{buildSingleDependsOnEntry(cc, sharedStates)}
+		entries = []*yaml.Node{buildSingleDependsOnEntry(cc)}
 	}
 
-	// Commit: remove source keys, append new ones.
+	// Commit: put the new keys where the source keys were. Appending them would
+	// push a trailing comment held by the last key into the middle of the trigger.
+	at := len(t.Content)
+	for i := 0; i+1 < len(t.Content); i += 2 {
+		if k := t.Content[i].Value; k == "conditions" || k == "preconditions" {
+			at = i
+			break
+		}
+	}
 	removeKey(t, "conditions")
 	removeKey(t, "preconditions")
-	removeKey(t, "states")
-	t.Content = append(t.Content,
-		&yaml.Node{Kind: yaml.ScalarNode, Value: "dependsOn", Tag: "!!str"},
-		&yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: entries},
-	)
+	added := []*yaml.Node{
+		{Kind: yaml.ScalarNode, Value: "dependsOn", Tag: "!!str"},
+		{Kind: yaml.SequenceNode, Tag: "!!seq", Content: entries},
+	}
 	if windowNode != nil {
-		t.Content = append(t.Content,
+		added = append(added,
 			&yaml.Node{Kind: yaml.ScalarNode, Value: "window", Tag: "!!str"},
 			windowNode,
 		)
 	}
+	t.Content = slices.Insert(t.Content, at, added...)
 	return true
 }
 
@@ -2821,12 +2827,10 @@ func whereFilterToWhenFragment(f *yaml.Node) (string, bool) {
 }
 
 // buildDependsOnFromFlows expands each `preconditions.flows` entry into a
-// `dependsOn` entry. Per-flow `states` win over shared states. When both a
-// per-flow and a shared states are present AND they carry different values
-// we refuse (intersection would change semantics). Identical values collapse
-// to a single copy on the entry. The shared `when` clause is duplicated on
+// `dependsOn` entry, keeping its own `states`. We refuse when those differ from
+// the trigger's top-level `states`. The shared `when` clause is duplicated on
 // every entry.
-func buildDependsOnFromFlows(flows *yaml.Node, sharedStates *yaml.Node, sharedWhenParts []string) ([]*yaml.Node, bool) {
+func buildDependsOnFromFlows(flows *yaml.Node, triggerStates *yaml.Node, sharedWhenParts []string) ([]*yaml.Node, bool) {
 	entries := make([]*yaml.Node, 0, len(flows.Content))
 	for _, f := range flows.Content {
 		if f.Kind != yaml.MappingNode {
@@ -2838,14 +2842,10 @@ func buildDependsOnFromFlows(flows *yaml.Node, sharedStates *yaml.Node, sharedWh
 			return nil, false
 		}
 		perStates := mappingValue(f, "states")
-		if perStates != nil && sharedStates != nil && !yamlValueEqual(perStates, sharedStates) {
+		if perStates != nil && triggerStates != nil && !yamlValueEqual(perStates, triggerStates) {
 			return nil, false
 		}
-		entryStates := perStates
-		if entryStates == nil {
-			entryStates = sharedStates
-		}
-		entries = append(entries, makeDependsOnEntry("", fid, ns, nil, entryStates, sharedWhenParts))
+		entries = append(entries, makeDependsOnEntry("", fid, ns, nil, perStates, sharedWhenParts))
 	}
 	return entries, true
 }
@@ -2879,28 +2879,28 @@ func yamlValueEqual(a, b *yaml.Node) bool {
 
 // buildSingleDependsOnEntry builds the one entry used when there are no
 // `preconditions` — all fields come from the `conditions` list.
-func buildSingleDependsOnEntry(cc flowConditionFields, sharedStates *yaml.Node) *yaml.Node {
-	return makeDependsOnEntry("", cc.flowID, cc.namespace, cc.labelsNode, sharedStates, cc.sharedWhenParts)
+func buildSingleDependsOnEntry(cc flowConditionFields) *yaml.Node {
+	return makeDependsOnEntry("", cc.flowID, cc.namespace, cc.labelsNode, cc.statesNode, cc.sharedWhenParts)
 }
 
 // buildDependsOnFromWhere fans a list of compiled `where`-entry when-fragments
 // into per-entry dependsOn entries. Each entry carries its own `when:` clause
 // (the entry's AND-combined filter fragments, plus any trigger-level shared
-// when parts prefixed with `and`) and inherits the shared states.
-func buildDependsOnFromWhere(whereFragments []string, sharedStates *yaml.Node, sharedWhenParts []string) []*yaml.Node {
+// when parts prefixed with `and`).
+func buildDependsOnFromWhere(whereFragments []string, sharedWhenParts []string) []*yaml.Node {
 	entries := make([]*yaml.Node, 0, len(whereFragments))
 	for _, frag := range whereFragments {
 		allParts := make([]string, 0, len(sharedWhenParts)+1)
 		allParts = append(allParts, sharedWhenParts...)
 		allParts = append(allParts, frag)
-		entries = append(entries, makeDependsOnEntry("", "", "", nil, sharedStates, allParts))
+		entries = append(entries, makeDependsOnEntry("", "", "", nil, nil, allParts))
 	}
 	return entries
 }
 
 // buildDependsOnFromSources fans a list of {flowID, namespace} pairs (typically
 // from a MultipleCondition wrapper) into per-source dependsOn entries, each
-// sharing the same `states:` and `when:` inherited from the trigger level.
+// sharing the same `states:` and `when:` from the sibling conditions.
 func buildDependsOnFromSources(sources []flowSourceSpec, sharedStates *yaml.Node, sharedWhenParts []string) []*yaml.Node {
 	entries := make([]*yaml.Node, 0, len(sources))
 	for _, s := range sources {

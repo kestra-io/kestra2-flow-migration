@@ -1661,11 +1661,11 @@ triggers:` + trigger
 	}
 }
 
-// Top-level `states:` on a v1 Flow trigger is an additional status filter that
-// must be folded into the new dependsOn entry (and removed from the trigger).
-func TestApply_FlowTrigger_TopLevelStatesFoldedIntoEntry(t *testing.T) {
-	in := `
-id: test-flow
+// A top-level `states:` must stay on the trigger. v2 defaults it to the terminal
+// states plus PAUSED and checks it before `dependsOn`, so RUNNING on the entry
+// alone never fires (#73).
+func TestApply_FlowTrigger_TopLevelStatesStayOnTrigger(t *testing.T) {
+	in := `id: test-flow
 namespace: company.team
 triggers:
   - id: flow_trigger
@@ -1676,15 +1676,62 @@ triggers:
         namespace: company.team
     states:
       - RUNNING
+
+# trailing comment
 `
-	out, _ := applyWithWarnings(t, in)
-	if strings.Contains(out, "\n    states:") {
-		t.Errorf("top-level `states:` on trigger must be removed after fold, got:\n%s", out)
+	want := `id: test-flow
+namespace: company.team
+triggers:
+  - id: flow_trigger
+    type: io.kestra.plugin.core.trigger.Flow
+    dependsOn:
+      - flowId: upstream
+        namespace: company.team
+    states:
+      - RUNNING
+
+# trailing comment
+`
+	out, warnings := applyWithWarnings(t, in)
+	if out != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out, want)
 	}
-	for _, want := range []string{"dependsOn:", "flowId: upstream", "- RUNNING"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing %q in output:\n%s", want, out)
-		}
+	if len(warnings) != 0 {
+		t.Errorf("expected no warnings, got: %v", warnings)
+	}
+}
+
+// The per-flow entries have no `states:` of their own here, so nothing is added
+// to them and RUNNING stays on the trigger.
+func TestApply_FlowTrigger_PreconditionsFlowsWithTopLevelStates(t *testing.T) {
+	in := `id: test-flow
+namespace: company.team
+triggers:
+  - id: flow_trigger
+    type: io.kestra.plugin.core.trigger.Flow
+    states: [RUNNING]
+    preconditions:
+      id: flows
+      flows:
+        - namespace: company.team
+          flowId: flow_a
+`
+	want := `id: test-flow
+namespace: company.team
+triggers:
+  - id: flow_trigger
+    type: io.kestra.plugin.core.trigger.Flow
+    states: [RUNNING]
+    dependsOn:
+      - flowId: flow_a
+        namespace: company.team
+`
+	out, warnings := applyWithWarnings(t, in)
+	if out != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out, want)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("expected no warnings, got: %v", warnings)
 	}
 }
 
@@ -1792,15 +1839,13 @@ triggers:
 	}
 }
 
-// Top-level `states:` + matching per-flow `states:` in preconditions.flows
-// is a redundant but legal v1 shape. Values are equal — collapse to a single
-// states field on the entry rather than refusing.
+// Matching trigger-level and per-flow `states:` are redundant but legal, and
+// both are kept.
 func TestApply_FlowTrigger_PreconditionsFlowsWithDuplicateStates(t *testing.T) {
-	in := `
-id: test-flow
+	in := `id: test-flow
 namespace: company.team
 triggers:
-  - id: on_failure
+  - id: flow_trigger
     type: io.kestra.plugin.core.trigger.Flow
     states: [FAILED]
     preconditions:
@@ -1810,17 +1855,20 @@ triggers:
           flowId: flow_a
           states: [FAILED]
 `
+	want := `id: test-flow
+namespace: company.team
+triggers:
+  - id: flow_trigger
+    type: io.kestra.plugin.core.trigger.Flow
+    states: [FAILED]
+    dependsOn:
+      - flowId: flow_a
+        namespace: company.team
+        states: [FAILED]
+`
 	out, warnings := applyWithWarnings(t, in)
-	if strings.Contains(out, "preconditions:") {
-		t.Error("preconditions should have been consumed")
-	}
-	if strings.Contains(out, "\n    states:") {
-		t.Error("top-level `states:` must be removed after folding into the entry")
-	}
-	for _, want := range []string{"dependsOn:", "flowId: flow_a", "states: [FAILED]"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing %q in output:\n%s", want, out)
-		}
+	if out != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out, want)
 	}
 	if len(warnings) != 0 {
 		t.Errorf("expected no warnings, got: %v", warnings)

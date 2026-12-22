@@ -9,12 +9,13 @@ tasks:
 triggers:
   - id: on_completion
     type: io.kestra.plugin.core.trigger.Flow
+    states: [SUCCESS]
     dependsOn:
       - flowId: flow_a
         namespace: company.team
-        states: [SUCCESS]
   - id: on_failure
     type: io.kestra.plugin.core.trigger.Flow
+    states: [FAILED]
     dependsOn:
       - flowId: flow_a
         namespace: company.team

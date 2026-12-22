@@ -19,8 +19,8 @@ triggers:
     dependsOn:
       - labels:
           owner: john.doe
-        states:
-          - FAILED
+    states:
+      - FAILED
 
 # extend:
 #   shortDescription: "This flow trigger executes the flow based on the ExecutionLabels condition."
